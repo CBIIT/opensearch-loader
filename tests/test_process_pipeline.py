@@ -2,7 +2,7 @@ import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
-from opensearch_loader.process_pipeline import ProcessWrites, QueryPool, positive_workers
+from opensearch_loader.process_pipeline import ProcessWrites, QueryPool, positive_workers, load_with_processes
 
 
 class FakeWorker:
@@ -25,6 +25,46 @@ class FakeWorker:
 
 
 class ProcessPipelineTests(unittest.TestCase):
+    def test_pipeline_selects_writer_and_cleans_up_on_success_or_failure(self):
+        for queued in (False, True):
+            for failing in (False, True):
+                with self.subTest(queued=queued, failing=failing):
+                    loader = Mock()
+                    original_reader = loader.memgraph
+                    original_writer = loader.opensearch
+                    settings = {'query_workers': 2, 'write_workers': 4,
+                                'index_workers': 2, 'process_write_queue': queued,
+                                'write_queue_batches': 10}
+                    loader.config.get.side_effect = lambda key, default=None: settings.get(key, default)
+                    with patch('opensearch_loader.process_pipeline.QueryPool') as query, \
+                         patch('opensearch_loader.process_pipeline.ProcessWrites') as direct, \
+                         patch('opensearch_loader.process_pipeline.QueuedProcessWrites') as queue_writer:
+                        query.return_value.workers = [Mock(), Mock()]
+                        selected, unused = (queue_writer, direct) if queued else (direct, queue_writer)
+                        def execute():
+                            self.assertIs(loader._query_pool, query.return_value)
+                            self.assertIs(loader._shared_writer, selected.return_value)
+                            self.assertIs(loader.memgraph.pool, query.return_value)
+                            if failing:
+                                raise RuntimeError('load failed')
+                            return 'loaded'
+                        loader._load.side_effect = execute
+                        if failing:
+                            with self.assertRaisesRegex(RuntimeError, 'load failed'):
+                                load_with_processes(loader)
+                        else:
+                            self.assertEqual(load_with_processes(loader), 'loaded')
+                        options = {'queue_batches': 10} if queued else {}
+                        selected.assert_called_once_with(original_writer,
+                            loader.config.get_opensearch_config.return_value, 4, **options)
+                        unused.assert_not_called()
+                        query.assert_called_once_with(loader.config.get_memgraph_config.return_value, 2)
+                        selected.return_value.close.assert_called_once_with()
+                        query.return_value.close.assert_called_once_with()
+                    self.assertIs(loader.memgraph, original_reader)
+                    self.assertIsNone(loader._query_pool)
+                    self.assertIsNone(loader._shared_writer)
+
     @patch('opensearch_loader.process_pipeline.Worker', FakeWorker)
     def test_id_order_barrier_and_failure_drains_other_lanes(self):
         writer = ProcessWrites(Mock(), {}, 4)
