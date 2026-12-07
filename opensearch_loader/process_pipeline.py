@@ -130,6 +130,7 @@ class ProcessQueries(MemgraphClient):
 
 
 class ProcessWrites:
+    worker_kind = "write"
     """Four shared serial lanes routed by ID; each call completes before returning."""
     def __init__(self, delegate, config, workers=4, timeout=3600):
         self.delegate = delegate
@@ -138,7 +139,7 @@ class ProcessWrites:
         self.pools = []
         try:
             for _ in range(self.workers):
-                self.children.append(Worker('write', config, timeout))
+                self.children.append(Worker(type(self).worker_kind, config, timeout))
                 self.pools.append(ThreadPoolExecutor(max_workers=1))
         except BaseException:
             self.close()
@@ -297,13 +298,51 @@ class QueuedProcessWrites(ProcessWrites):
     shutdown = close
 
 
+class MergeProcessWrites(QueuedProcessWrites):
+    """Bounded IPC batches; only completion markers write final documents."""
+    worker_kind = 'merge'
+
+    def __init__(self, delegate, config, workers=4, queue_batches=10, memory_mb=4096):
+        self.metrics = {}
+        super().__init__(delegate, {'opensearch': config, 'memory_mb': memory_mb},
+                         workers, queue_batches=queue_batches)
+
+    def _execute(self, lane, method, index, args, kwargs):
+        result = super()._execute(lane, method, index, args, kwargs)
+        if method == 'complete':
+            with self.condition:
+                self.metrics.setdefault(index, {})[lane] = result
+        logger.info('%s: Merge consumer ACK: lane=%s complete=%s operations=%s peak_rss_mib=%.1f',
+                    index, lane, result['complete'], result['operations'], result['peak_rss_bytes']/1024**2)
+        return result
+
+    def refresh_index(self, index):
+        self.drain(index)  # Receipt only: do not flush partially merged documents.
+
+    def complete(self, index):
+        self.drain(index)
+        for lane in range(self.workers):
+            self._submit(lane, 'complete', index, (), {})
+        self.drain(index)
+        if len(self.metrics.get(index, {})) != self.workers:
+            raise RuntimeError('Missing merge completion acknowledgment')
+        self.delegate.refresh_index(index)
+        logger.info('%s: IPC merge completed: operations=%s consumers=%s', index,
+                    sum(v['operations'] for v in self.metrics[index].values()), self.workers)
+
+
 def load_with_processes(loader):
     """Own exactly one shared set of workers for the complete flow run."""
     old_memgraph = loader.memgraph
     with ExitStack() as stack:
         query_pool = QueryPool(loader.config.get_memgraph_config(), loader.config.get('query_workers', 4))
         stack.callback(query_pool.close)
-        if loader.config.get('task_kafka', False):
+        if loader.config.get('merge_writes', False):
+            writer = MergeProcessWrites(loader.opensearch, loader.config.get_opensearch_config(),
+                                        loader.config.get('write_workers', 4),
+                                        loader.config.get('write_queue_batches', 10),
+                                        loader.config.get('merge_memory_mb', 4096))
+        elif loader.config.get('task_kafka', False):
             from .task_kafka import TaskKafka
             from .kafka_merge import KafkaWrites
             stack.enter_context(TaskKafka())

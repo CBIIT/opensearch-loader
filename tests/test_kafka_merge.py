@@ -3,10 +3,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock
 
-spec = importlib.util.spec_from_file_location('merge_transport', Path(__file__).resolve().parents[1]/'opensearch_loader/kafka_merge.py')
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-
+from opensearch_loader import kafka_merge as module
 
 class MergeTests(unittest.TestCase):
     def test_about_pages_keep_original_ids_and_sources(self):
