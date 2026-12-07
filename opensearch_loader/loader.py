@@ -117,7 +117,7 @@ class Loader:
         return normalized[:max_length] + '...'
     
     def load(self):
-        if self.config.get('process_pipeline', False) or self.config.get('process_write_queue', False):
+        if self.config.get('process_pipeline', False) or self.config.get('process_write_queue', False) or self.config.get('task_kafka', False):
             from .process_pipeline import load_with_processes
             return load_with_processes(self)
         return self._load()
@@ -329,7 +329,11 @@ class Loader:
             self.opensearch = self._shared_writer
             self.partition_mode = True
             try:
-                return self._process_index_serial(index_config)
+                result = self._process_index_serial(index_config)
+                complete = getattr(type(self._shared_writer), 'complete', None)
+                if complete is not None:
+                    complete(self._shared_writer, index_name)
+                return result
             finally:
                 try:
                     drain = getattr(type(self._shared_writer), 'drain', None)

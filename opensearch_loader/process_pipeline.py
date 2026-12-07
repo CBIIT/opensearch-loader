@@ -303,9 +303,18 @@ def load_with_processes(loader):
     with ExitStack() as stack:
         query_pool = QueryPool(loader.config.get_memgraph_config(), loader.config.get('query_workers', 4))
         stack.callback(query_pool.close)
-        writer_class = QueuedProcessWrites if loader.config.get('process_write_queue', False) else ProcessWrites
-        options = {'queue_batches': loader.config.get('write_queue_batches', 10)} if writer_class is QueuedProcessWrites else {}
-        writer = writer_class(loader.opensearch, loader.config.get_opensearch_config(), loader.config.get('write_workers', 4), **options)
+        if loader.config.get('task_kafka', False):
+            from .task_kafka import TaskKafka
+            from .kafka_merge import KafkaWrites
+            stack.enter_context(TaskKafka())
+            writer = KafkaWrites(loader.opensearch, loader.config.get_opensearch_config(),
+                                 loader.config.get('write_workers', 4),
+                                 loader.config.get('write_queue_batches', 10),
+                                 loader.config.get('kafka_merge_memory_mb', 1024))
+        else:
+            writer_class = QueuedProcessWrites if loader.config.get('process_write_queue', False) else ProcessWrites
+            options = {'queue_batches': loader.config.get('write_queue_batches', 10)} if writer_class is QueuedProcessWrites else {}
+            writer = writer_class(loader.opensearch, loader.config.get_opensearch_config(), loader.config.get('write_workers', 4), **options)
         stack.callback(writer.close)
         loader._query_pool = query_pool
         loader._shared_writer = writer
