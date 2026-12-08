@@ -117,7 +117,7 @@ class Loader:
         return normalized[:max_length] + '...'
     
     def load(self):
-        if self.config.get('process_pipeline', False) or self.config.get('process_write_queue', False) or self.config.get('task_kafka', False) or self.config.get('merge_writes', False):
+        if self.config.get('process_pipeline', False) or self.config.get('process_write_queue', False) or self.config.get('task_kafka', False):
             from .process_pipeline import load_with_processes
             return load_with_processes(self)
         return self._load()

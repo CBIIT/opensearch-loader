@@ -13,9 +13,6 @@ def main():
         if kind == 'query':
             from .memgraph_client import MemgraphClient
             client = MemgraphClient(**config)
-        elif kind == 'merge':
-            from .merge_consumer import MergeConsumer
-            client = MergeConsumer(**config)
         elif kind == 'write':
             from .opensearch_client import OpenSearchClient
             client = OpenSearchClient(**config)
@@ -28,9 +25,7 @@ def main():
                 break
             method, args, kwargs = request
             try:
-                if kind == 'merge':
-                    result = client.call(method, *args, **kwargs)
-                elif kind == 'query' and method == 'execute_query':
+                if kind == 'query' and method == 'execute_query':
                     result = client.execute_query(*args, **kwargs)
                 elif kind == 'write' and method in {'bulk_upsert', 'bulk_update', 'upsert_document'}:
                     result = getattr(client, method)(*args, **kwargs)
@@ -49,7 +44,7 @@ def main():
             pass
     finally:
         if client is not None:
-            if kind in {'query', 'merge'}:
+            if kind == 'query':
                 client.close()
             else:
                 client.client.close()
